@@ -4,13 +4,27 @@
 
 void setup() {
   lights::begin();
+  trafficlight::begin();
+  rgblights::begin();
+  bool rtcOk = rtcsd2405::begin();
   // TODO (phase 1): begin() of the other sensor and actuator drivers.
   m7link::begin();
-  m7link::log("[m4] started");
+  m7link::log(rtcOk ? "[m4] started (SD2405 RTC detected)" : "[m4] started (SD2405 RTC not detected)");
 }
 
 void loop() {
-  // TODO (phase 1): poll sensor drivers and m7link::sendEvent() on change.
+  DateTime clockUpdate{};
+  while (m7link::pollSetTime(clockUpdate)) {
+    bool ok = rtcsd2405::write(clockUpdate);
+    m7link::log(ok ? "[m4] RTC updated" : "[m4] RTC update failed");
+  }
+
+  DateTime now{};
+  if (rtcsd2405::pollMinuteChange(now)) {
+    m7link::sendEvent(Event{TIME_TICK, now.weekday, now.minuteOfDay(), millis()});
+  }
+
+  // TODO (phase 1): poll other sensor drivers and m7link::sendEvent() on change.
 
   Command command;
   while (m7link::pollCommand(command)) {
@@ -18,6 +32,12 @@ void loop() {
     switch (command.type) {
       case LIGHT_SET:
         handled = lights::apply(command);
+        break;
+      case TRAFFIC_SET:
+        handled = trafficlight::apply(command);
+        break;
+      case RGB_SET:
+        handled = rgblights::apply(command);
         break;
       case SHUTTER_SET:  // TODO (phase 1): servo driver
       case RELAY_SET:    // TODO (phase 1): relay driver

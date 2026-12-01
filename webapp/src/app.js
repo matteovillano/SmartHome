@@ -6,8 +6,20 @@
 const STATUS_TOPIC = "home/system/status";
 const STATE_FILTER = "home/+/+/state";
 // home/room<R>/<kind><N>/state, see README "MQTT topics".
-const STATE_TOPIC_RE = /^home\/room(\d+)\/(light|shutter|relay)(\d+)\/state$/;
-const KIND_LABEL = { light: "Light", shutter: "Shutter", relay: "Relay" };
+const STATE_TOPIC_RE = /^home\/room(\d+)\/(light|shutter|relay|traffic|rgb)(\d+)\/state$/;
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+const KIND_LABEL = { light: "Light", shutter: "Shutter", relay: "Relay", traffic: "Traffic light", rgb: "RGB light" };
+const TRAFFIC_LAMPS = [
+  { bit: 1, key: "red", short: "R", name: "Red" },
+  { bit: 2, key: "yellow", short: "Y", name: "Yellow" },
+  { bit: 4, key: "green", short: "G", name: "Green" },
+];
+const RGB_PRESETS = [
+  { hex: "#ff0000", name: "Red" },
+  { hex: "#00ff00", name: "Green" },
+  { hex: "#0000ff", name: "Blue" },
+  { hex: "#ffffff", name: "White" },
+];
 const COMMAND_TIMEOUT_MS = 3000;
 const PREFS_KEY = "shb.login";  // URL and username only; the password is never stored
 
@@ -94,6 +106,19 @@ function boardOnline() {
   return Boolean(client && lastStatus && lastStatus.online === true);
 }
 
+function formatTrafficMask(mask) {
+  const active = TRAFFIC_LAMPS.filter((l) => (mask & l.bit) !== 0).map((l) => l.name);
+  return active.length > 0 ? active.join(" + ") : "Off";
+}
+
+function formatDeviceState(d) {
+  if (d.pendingSince) return "Sending…";
+  if (d.kind === "shutter") return `${d.value}% open`;
+  if (d.kind === "traffic") return formatTrafficMask(d.value);
+  if (d.kind === "rgb") return d.value === "#000000" ? "Off" : d.value.toUpperCase();
+  return d.value > 0 ? "On" : "Off";
+}
+
 function renderRooms() {
   const list = $("room-list");
   $("rooms-empty").hidden = devices.size > 0;
@@ -122,12 +147,74 @@ function renderRooms() {
       label.textContent = `${KIND_LABEL[d.kind]} ${d.id}`;
       const state = document.createElement("span");
       state.className = "device-state";
-      state.textContent = d.pendingSince ? "Sending…" : d.kind === "shutter" ? `${d.value}% open` : d.value > 0 ? "On" : "Off";
+      state.textContent = formatDeviceState(d);
       name.append(label, state);
       row.append(name);
 
-      // Lights and relay are on/off for now; shutters get a slider later.
-      if (d.kind !== "shutter") {
+      if (d.kind === "traffic") {
+        const controls = document.createElement("div");
+        controls.className = "traffic-controls" + (d.pendingSince ? " pending" : "");
+        for (const lamp of TRAFFIC_LAMPS) {
+          const on = (d.value & lamp.bit) !== 0;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `lamp lamp-${lamp.key}`;
+          btn.textContent = lamp.short;
+          btn.setAttribute("aria-pressed", String(on));
+          btn.setAttribute("aria-label", `${KIND_LABEL[d.kind]} ${d.id} ${lamp.name}, room ${room}`);
+          btn.disabled = !boardOnline();
+          btn.title = btn.disabled ? "Board offline" : `Toggle ${lamp.name}`;
+          btn.addEventListener("click", () => sendSet(d, d.value ^ lamp.bit));
+          controls.append(btn);
+        }
+        const offBtn = document.createElement("button");
+        offBtn.type = "button";
+        offBtn.className = "secondary lamp-off";
+        offBtn.textContent = "Off";
+        offBtn.disabled = !boardOnline() || d.value === 0;
+        offBtn.title = !boardOnline() ? "Board offline" : "Turn all LEDs off";
+        offBtn.addEventListener("click", () => sendSet(d, 0));
+        controls.append(offBtn);
+        row.append(controls);
+      } else if (d.kind === "rgb") {
+        const controls = document.createElement("div");
+        controls.className = "rgb-controls" + (d.pendingSince ? " pending" : "");
+
+        const picker = document.createElement("input");
+        picker.type = "color";
+        picker.className = "color-picker";
+        picker.value = HEX_COLOR_RE.test(d.value) ? d.value : "#000000";
+        picker.disabled = !boardOnline();
+        picker.setAttribute("aria-label", `${KIND_LABEL[d.kind]} ${d.id} color, room ${room}`);
+        picker.title = picker.disabled ? "Board offline" : "Pick RGB color";
+        // Use "change" (not "input") so dragging the color wheel does not flood MQTT (NFR5).
+        picker.addEventListener("change", () => sendSet(d, picker.value.toLowerCase()));
+        controls.append(picker);
+
+        for (const preset of RGB_PRESETS) {
+          const swatch = document.createElement("button");
+          swatch.type = "button";
+          swatch.className = "swatch";
+          swatch.style.background = preset.hex;
+          swatch.setAttribute("aria-pressed", String(d.value === preset.hex));
+          swatch.setAttribute("aria-label", `${KIND_LABEL[d.kind]} ${d.id} ${preset.name}, room ${room}`);
+          swatch.disabled = !boardOnline();
+          swatch.title = swatch.disabled ? "Board offline" : preset.name;
+          swatch.addEventListener("click", () => sendSet(d, preset.hex));
+          controls.append(swatch);
+        }
+
+        const offBtn = document.createElement("button");
+        offBtn.type = "button";
+        offBtn.className = "secondary lamp-off";
+        offBtn.textContent = "Off";
+        offBtn.disabled = !boardOnline() || d.value === "#000000";
+        offBtn.title = !boardOnline() ? "Board offline" : "Turn RGB LED off";
+        offBtn.addEventListener("click", () => sendSet(d, "#000000"));
+        controls.append(offBtn);
+        row.append(controls);
+      } else if (d.kind !== "shutter") {
+        // Lights and relay are on/off for now; shutters get a slider later.
         const sw = document.createElement("button");
         sw.type = "button";
         sw.className = "switch" + (d.pendingSince ? " pending" : "");
@@ -156,9 +243,17 @@ function sendSet(device, value) {
 
 function onStateMessage(topic, payload) {
   const m = STATE_TOPIC_RE.exec(topic);
-  const value = Number.parseInt(payload.toString(), 10);
-  if (!m || !Number.isFinite(value)) return;
+  if (!m) return;
   const [, room, kind, id] = m;
+  const raw = payload.toString().trim();
+  let value;
+  if (kind === "rgb") {
+    if (!HEX_COLOR_RE.test(raw)) return;
+    value = raw.toLowerCase();
+  } else {
+    value = Number.parseInt(raw, 10);
+    if (!Number.isFinite(value)) return;
+  }
   const key = `room${room}/${kind}${id}`;
   const device = devices.get(key) || { room: Number(room), kind, id: Number(id), pendingSince: 0 };
   if (device.pendingSince) {

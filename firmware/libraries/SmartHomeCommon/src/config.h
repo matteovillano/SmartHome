@@ -19,12 +19,37 @@ constexpr uint8_t BUTTON_PINS[BUTTON_COUNT] = {D10, D11, D12, D13};
 constexpr uint8_t BUTTON_ROOMS[BUTTON_COUNT] = {1, 2, 3, 0};  // 0 = whole house
 
 // Actuators, index = device id - 1.
-// Target: 6 lights, 2 per room. Until they are wired, the only light is the
-// onboard green LED (active LOW), used as light 1 in room 1.
-constexpr uint8_t LIGHT_COUNT = 1;
-constexpr uint8_t LIGHT_PINS[LIGHT_COUNT] = {LEDG};
-constexpr bool LIGHT_ACTIVE_LOW[LIGHT_COUNT] = {true};
-constexpr uint8_t LIGHT_ROOMS[LIGHT_COUNT] = {1};
+// Light 1 = onboard green LED (active LOW); Light 2 = red 2-pin LED on D6;
+// Light 3 = small clear/white 2-pin LED on D7.
+constexpr uint8_t LIGHT_COUNT = 3;
+constexpr uint8_t LIGHT_PINS[LIGHT_COUNT] = {LEDG, D6, D7};
+constexpr bool LIGHT_ACTIVE_LOW[LIGHT_COUNT] = {true, false, false};
+constexpr uint8_t LIGHT_ROOMS[LIGHT_COUNT] = {1, 1, 1};
+
+// Traffic-light modules (3-LED RYG), index = device id - 1.
+// Pins are placeholders until the wiring is fixed (3.3 V logic, active HIGH by default).
+struct TrafficLightPins {
+  uint8_t red;
+  uint8_t yellow;
+  uint8_t green;
+};
+constexpr uint8_t TRAFFIC_COUNT = 1;
+constexpr TrafficLightPins TRAFFIC_PINS[TRAFFIC_COUNT] = {{D3, D4, D5}};
+constexpr bool TRAFFIC_ACTIVE_LOW[TRAFFIC_COUNT] = {false};
+constexpr uint8_t TRAFFIC_ROOMS[TRAFFIC_COUNT] = {1};
+
+// RGB LEDs (4-pin, PWM on R/G/B), index = device id - 1.
+// D0/D1/D2 are hardware PWM pins on the Portenta H7 MKR header (common cathode = active HIGH).
+// Note: SHUTTER_PINS / PIR_PINS below still hold uninitialized placeholders for later phases.
+struct RgbLightPins {
+  uint8_t red;
+  uint8_t green;
+  uint8_t blue;
+};
+constexpr uint8_t RGB_COUNT = 1;
+constexpr RgbLightPins RGB_PINS[RGB_COUNT] = {{D0, D1, D2}};
+constexpr bool RGB_ACTIVE_LOW[RGB_COUNT] = {false};
+constexpr uint8_t RGB_ROOMS[RGB_COUNT] = {1};
 
 constexpr uint8_t SHUTTER_COUNT = 3;
 constexpr uint8_t SHUTTER_PINS[SHUTTER_COUNT] = {D0, D1, D2};
@@ -36,12 +61,15 @@ constexpr uint8_t RELAY_COUNT = 1;
 constexpr uint8_t RELAY_PINS[RELAY_COUNT] = {A1};
 
 constexpr uint8_t OLED_I2C_ADDR = 0x3C;
+constexpr uint8_t RTC_I2C_ADDR = 0x32;  // SD2405AL RTC on Wire (D11=SDA, D12=SCL, 3.3 V)
 
 // Event filtering on the M4: only changes are reported (NFR5).
 constexpr uint32_t LIGHT_SAMPLE_PERIOD_MS = 500;
 constexpr int16_t LIGHT_CHANGE_THRESHOLD_LUX = 10;
 constexpr uint32_t BUTTON_DEBOUNCE_MS = 30;
 constexpr uint32_t PIR_CLEAR_AFTER_MS = 30000;
+constexpr uint32_t RTC_POLL_PERIOD_MS = 1000;
+constexpr uint32_t RTC_RETRY_PERIOD_MS = 10000;
 
 // M7 logic.
 constexpr uint32_t OVERRIDE_DEFAULT_MS = 15UL * 60UL * 1000UL;

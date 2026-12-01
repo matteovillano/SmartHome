@@ -247,10 +247,11 @@ A web application hosted on a server. Opening the page lets the user:
 
 ```cpp
 enum EventType   : uint8_t { MOTION, LIGHT_LEVEL, BUTTON, TIME_TICK, REMOTE_COMMAND };
-enum CommandType : uint8_t { LIGHT_SET, SHUTTER_SET, RELAY_SET };
+enum CommandType : uint8_t { LIGHT_SET, SHUTTER_SET, RELAY_SET, TRAFFIC_SET, RGB_SET };
+enum TrafficMask : uint8_t { TRAFFIC_OFF = 0, TRAFFIC_RED = 1, TRAFFIC_YELLOW = 2, TRAFFIC_GREEN = 4, TRAFFIC_ALL = 7 };
 
 struct Event   { EventType type; uint8_t room; int16_t value; uint32_t timestamp; };
-struct Command { CommandType type; uint8_t device; int16_t value; };  // value 0-100
+struct Command { CommandType type; uint8_t device; int32_t value; };  // 0-100, TrafficMask 0-7, or 0x000000-0xFFFFFF for RGB_SET
 ```
 
 The M4 only produces `MOTION`, `LIGHT_LEVEL` and `BUTTON` events. `TIME_TICK` (scheduler) and `REMOTE_COMMAND` (MQTT) are created on the M7 and travel only on its internal event bus. `Command`s go only from M7 to M4.
@@ -266,10 +267,10 @@ The M4 only produces `MOTION`, `LIGHT_LEVEL` and `BUTTON` events. `TIME_TICK` (s
 | `home/system/routines` | both | Add / edit / delete scheduled routines |
 | `home/system/status` | board → web app | Online, uptime, errors |
 
-Device topics use `room<R>` and `<kind><N>`, where `<kind>` is `light`, `shutter` or `relay`, `N` is the 1-based id within its type (the `device` of `Command`), and `R` must be that device's room in `config.h`. Example: `home/room1/light1/set`.
+Device topics use `room<R>` and `<kind><N>`, where `<kind>` is `light`, `shutter`, `relay`, `traffic` or `rgb`, `N` is the 1-based id within its type (the `device` of `Command`), and `R` must be that device's room in `config.h`. Example: `home/room1/light1/set`, `home/room1/traffic1/set`, `home/room1/rgb1/set`.
 
-- `…/set` payload: an integer `0`–`100` and nothing else. Published by the web app **not retained**, so an old command is never replayed. Invalid messages are rejected and counted in the status `errors`.
-- `…/state` payload: the current value `0`–`100`, **retained**. The board publishes it after every executed command (also when the value did not change, as a confirmation) and republishes all states after each reconnect. The web app builds its room view from these topics.
+- `…/set` payload: an integer `0`–`100` (or `0`–`7` `TrafficMask` bitmask for `traffic`, or `#RRGGBB` / `RRGGBB` hex color for `rgb`) and nothing else. Published by the web app **not retained**, so an old command is never replayed. Invalid messages are rejected and counted in the status `errors`.
+- `…/state` payload: the current value (`0`–`100`, `0`–`7` for `traffic`, or `#rrggbb` for `rgb`), **retained**. The board publishes it after every executed command (also when the value did not change, as a confirmation) and republishes all states after each reconnect. The web app builds its room view from these topics.
 
 ### M7 internal event bus
 
@@ -381,6 +382,9 @@ T1 latency (50 trials, median ≤ 200 ms) · T2 rules and override · T3 offline
 - [x] Broker (auth + ACL) and minimal web app: login and board status, tested with a fake board
 - [x] M7 WiFi + MQTT in its own thread (`netlink`): real `home/system/status` with Last Will, tested on the board
 - [x] First end-to-end slice: light 1 (onboard green LED) controlled from the web app via MQTT → M7 event bus → state manager → M4, with retained state confirmation
+- [x] RYG traffic-light API (`TRAFFIC_SET` / `TrafficMask` 0..7, M4 driver, M7 bus API, MQTT `traffic1`, web app R/Y/G controls, `tests/m4/test_traffic_light`)
+- [x] 4-pin PWM RGB LED API (`RGB_SET` / `#rrggbb`, M4 `rgblights`, M7 `rgblight`, MQTT `rgb1`, web app color picker, `tests/m4/test_rgb_light`) + 2 extra single LEDs (`light2` on `D6`, `light3` on `D7`)
+- [x] SD2405AL I2C RTC (`0x32` on M4 `Wire` `D11/D12`, emits `TIME_TICK` on minute change + `shb_set_time` RPC, M7 `scheduler` clock API, `tests/m4/test_rtc_sd2405`)
 - [ ] Pin assignments in `config.h` (placeholders until the wiring is fixed)
 - [ ] Phase 1 – Modules developed in parallel with stubs
 - [ ] Phase 2 – Integration (MVP: all Must requirements)

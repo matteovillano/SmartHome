@@ -39,6 +39,12 @@ void sendCommand(const Command& command) {
            static_cast<int>(command.value));
 }
 
+void sendSetTime(const DateTime& dt) {
+  RPC.send(RPC_SET_TIME_METHOD, static_cast<int>(dt.year), static_cast<int>(dt.month),
+           static_cast<int>(dt.day), static_cast<int>(dt.weekday), static_cast<int>(dt.hour),
+           static_cast<int>(dt.minute), static_cast<int>(dt.second));
+}
+
 void forwardM4Log(Print& out) {
   while (RPC.available()) {
     out.write(static_cast<uint8_t>(RPC.read()));

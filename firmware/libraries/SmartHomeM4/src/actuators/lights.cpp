@@ -23,7 +23,7 @@ void begin() {
 
 bool apply(const Command& command) {
   if (command.type != LIGHT_SET || command.device < 1 || command.device > LIGHT_COUNT) return false;
-  int16_t value = constrain(command.value, 0, 100);
+  int32_t value = constrain(command.value, static_cast<int32_t>(0), static_cast<int32_t>(100));
   // TODO: PWM dimming once the real LEDs are on PWM-capable pins.
   write(command.device - 1, value > 0);
   return true;

@@ -31,9 +31,9 @@ void loop() {
       digitalWrite(LEDB, command.value > 0 ? LOW : HIGH);
     }
     char line[96];
-    snprintf(line, sizeof line, "[m4 test] cmd type=%d device=%d value=%d round trip=%lu us dropped=%lu",
-             command.type, command.device, command.value, (unsigned long)(micros() - sentAtUs),
-             (unsigned long)m7link::droppedCommands());
+    snprintf(line, sizeof line, "[m4 test] cmd type=%d device=%d value=%ld round trip=%lu us dropped=%lu",
+             command.type, command.device, static_cast<long>(command.value),
+             (unsigned long)(micros() - sentAtUs), (unsigned long)m7link::droppedCommands());
     m7link::log(line);
   }
 }

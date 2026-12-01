@@ -9,3 +9,6 @@
 #include "core/bus_message.h"
 #include "core/event_bus.h"
 #include "core/state_manager.h"
+#include "logic/rgb_light.h"
+#include "logic/scheduler.h"
+#include "logic/traffic_light.h"

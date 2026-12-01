@@ -14,6 +14,9 @@ bool pollEvent(Event& out);
 // Non-blocking.
 void sendCommand(const Command& command);
 
+// Non-blocking. Asks the M4 to write `dt` to the SD2405 RTC on Wire.
+void sendSetTime(const DateTime& dt);
+
 // Copies the M4's log text (m7link::log) to `out`. Call from loop().
 void forwardM4Log(Print& out);
 

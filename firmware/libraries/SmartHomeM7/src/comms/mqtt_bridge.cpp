@@ -13,8 +13,8 @@ void onBusMessage(const BusMessage& message) {
   if (message.kind != BusKind::STATE_CHANGED) return;
   char topic[TOPIC_MAX_LEN];
   if (!formatDeviceTopic(topic, sizeof topic, message.command.type, message.command.device, "state")) return;
-  char payload[8];
-  snprintf(payload, sizeof payload, "%d", message.command.value);
+  char payload[16];
+  if (!formatValue(message.command.type, message.command.value, payload, sizeof payload)) return;
   // Retained: a web app that opens later still gets the current state.
   // While offline the publish is dropped; publishAll() after reconnect fixes it.
   netlink::publish(topic, payload, /*retain=*/true);
@@ -24,8 +24,8 @@ void onBusMessage(const BusMessage& message) {
 void onSetMessage(const char* topic, const char* payload) {
   CommandType type;
   uint8_t device;
-  int16_t value;
-  if (!parseSetTopic(topic, type, device) || !parseLevel(payload, value)) {
+  int32_t value;
+  if (!parseSetTopic(topic, type, device) || !parseValue(type, payload, value)) {
     netlink::reportError("invalid set message");
     return;
   }

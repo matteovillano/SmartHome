@@ -23,3 +23,12 @@ bool parseSetTopic(const char* topic, CommandType& type, uint8_t& device);
 
 // Parses a set payload: an integer 0..100 with nothing else. False otherwise.
 bool parseLevel(const char* payload, int16_t& value);
+
+// Parses a set payload according to the command type:
+//   RGB_SET      -> #RRGGBB or RRGGBB (6 hex digits, packed into 0x000000..0xFFFFFF)
+//   TRAFFIC_SET  -> integer 0..7 (TrafficMask)
+//   others       -> integer 0..100
+bool parseValue(CommandType type, const char* payload, int32_t& value);
+
+// Formats a state payload for MQTT ("#rrggbb" for RGB_SET, decimal integer for others).
+bool formatValue(CommandType type, int32_t value, char* out, size_t outLen);

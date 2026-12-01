@@ -14,6 +14,9 @@ void sendEvent(const Event& event);
 // Non-blocking. Returns false when no command is waiting.
 bool pollCommand(Command& out);
 
+// Non-blocking. Returns true if the M7 asked to update the SD2405 RTC clock.
+bool pollSetTime(DateTime& out);
+
 // The M4 has no Serial: text goes to the M7, which prints it.
 void log(const char* message);
 
