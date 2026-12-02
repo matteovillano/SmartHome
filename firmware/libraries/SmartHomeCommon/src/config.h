@@ -73,6 +73,14 @@ constexpr uint32_t RTC_RETRY_PERIOD_MS = 10000;
 
 // M7 logic.
 constexpr uint32_t OVERRIDE_DEFAULT_MS = 15UL * 60UL * 1000UL;
+constexpr uint8_t MAX_ROUTINES = 12;
+constexpr uint8_t MAX_ROUTINE_ACTIONS = 16;
+constexpr size_t ROUTINE_NAME_MAX_LEN = 32;
+constexpr size_t ROUTINES_JSON_MAX_LEN = 4096;
+
+// Dedicated 64 KB slice in QSPI flash (14 MB..14.064 MB), outside WiFi/OTA/KVStore/User partitions.
+constexpr uint32_t QSPI_STORE_OFFSET = 14UL * 1024UL * 1024UL;
+constexpr uint32_t QSPI_STORE_SIZE = 64UL * 1024UL;
 
 // Queue sizes (static allocation).
 constexpr uint8_t EVENT_QUEUE_SIZE = 32;    // on the M7

@@ -4,11 +4,38 @@
 // and shows the board status (home/system/status, see README "MQTT topics").
 
 const STATUS_TOPIC = "home/system/status";
+const ROUTINES_TOPIC = "home/system/routines";
 const STATE_FILTER = "home/+/+/state";
 // home/room<R>/<kind><N>/state, see README "MQTT topics".
 const STATE_TOPIC_RE = /^home\/room(\d+)\/(light|shutter|relay|traffic|rgb)(\d+)\/state$/;
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
 const KIND_LABEL = { light: "Light", shutter: "Shutter", relay: "Relay", traffic: "Traffic light", rgb: "RGB light" };
+const KIND_TO_ACTION = {
+  light: "LIGHT_SET",
+  shutter: "SHUTTER_SET",
+  relay: "RELAY_SET",
+  traffic: "TRAFFIC_SET",
+  rgb: "RGB_SET",
+};
+const ACTION_TO_KIND = {
+  LIGHT_SET: "light",
+  SHUTTER_SET: "shutter",
+  RELAY_SET: "relay",
+  TRAFFIC_SET: "traffic",
+  RGB_SET: "rgb",
+};
+const WEEKDAYS = [
+  { key: "mon", label: "Mon" },
+  { key: "tue", label: "Tue" },
+  { key: "wed", label: "Wed" },
+  { key: "thu", label: "Thu" },
+  { key: "fri", label: "Fri" },
+  { key: "sat", label: "Sat" },
+  { key: "sun", label: "Sun" },
+];
+const MAX_ROUTINES = 12;
+const MAX_ROUTINE_ACTIONS = 16;
+const ROUTINES_JSON_MAX_BYTES = 4096;
 const TRAFFIC_LAMPS = [
   { bit: 1, key: "red", short: "R", name: "Red" },
   { bit: 2, key: "yellow", short: "Y", name: "Yellow" },
@@ -33,6 +60,10 @@ let everConnected = false; // distinguishes "wrong URL" from a later network dro
 // Devices are discovered from the board's retained state topics, so the page
 // needs no copy of config.h. Key: "room1/light1".
 const devices = new Map(); // key -> { room, kind, id, value, pendingSince }
+let routines = [];         // array of routine objects synced via home/system/routines
+let editingRoutineId = null;
+let draftActions = [];
+let draftDays = new Set();
 
 function loadPrefs() {
   try {
@@ -85,6 +116,12 @@ function renderStatus() {
   const online = lastStatus.online === true;
   state.textContent = online ? "Board online" : "Board offline";
   state.className = `board board-${online ? "online" : "offline"}`;
+
+  if (online && typeof lastStatus.rtc === "string" && lastStatus.rtc.length > 0) {
+    $("rtc-clock").textContent = lastStatus.rtc;
+  } else {
+    $("rtc-clock").textContent = "–";
+  }
 
   // The board publishes uptime only at the moment of sending (NFR5: no periodic
   // stream), so the page extrapolates it while the board is online.
@@ -281,10 +318,327 @@ function onStatusMessage(payload) {
   renderRooms(); // switches follow the board's online state
 }
 
+function sortedDevices() {
+  return [...devices.values()].sort((a, b) => a.room - b.room || a.kind.localeCompare(b.kind) || a.id - b.id);
+}
+
+function showRoutineError(message) {
+  const el = $("routine-error");
+  el.textContent = message;
+  el.hidden = !message;
+}
+
+function formatDays(days) {
+  if (!Array.isArray(days) || days.length === 0 || days.length === 7) return "Every day";
+  const set = new Set(days.map((d) => String(d).toLowerCase()));
+  const weekdaysOnly = ["mon", "tue", "wed", "thu", "fri"].every((d) => set.has(d)) && set.size === 5;
+  if (weekdaysOnly) return "Mon–Fri";
+  const weekendOnly = ["sat", "sun"].every((d) => set.has(d)) && set.size === 2;
+  if (weekendOnly) return "Sat–Sun";
+  return WEEKDAYS.filter((d) => set.has(d.key)).map((d) => d.label).join(", ");
+}
+
+function formatActionSummary(action) {
+  const kind = ACTION_TO_KIND[action.type];
+  const label = kind ? `${KIND_LABEL[kind]} ${action.device}` : `${action.type} ${action.device}`;
+  if (action.type === "RGB_SET") {
+    const hex = typeof action.value === "string" ? action.value.toUpperCase() : `#${Number(action.value).toString(16).padStart(6, "0").toUpperCase()}`;
+    return `${label} → ${hex === "#000000" ? "Off" : hex}`;
+  }
+  if (action.type === "TRAFFIC_SET") {
+    return `${label} → ${formatTrafficMask(Number(action.value))}`;
+  }
+  if (action.type === "SHUTTER_SET") {
+    return `${label} → ${action.value}%`;
+  }
+  return `${label} → ${Number(action.value) > 0 ? "On" : "Off"}`;
+}
+
+function publishRoutines(nextList) {
+  if (!client) return false;
+  const json = JSON.stringify(nextList);
+  if (new TextEncoder().encode(json).length >= ROUTINES_JSON_MAX_BYTES) {
+    showRoutineError("Too many routines or long names (max 4 KB JSON).");
+    return false;
+  }
+  routines = nextList;
+  renderRoutines();
+  // Retained so the board gets the latest list on reconnect and other browsers stay in sync.
+  client.publish(ROUTINES_TOPIC, json, { qos: 1, retain: true });
+  return true;
+}
+
+function onRoutinesMessage(payload) {
+  try {
+    const parsed = JSON.parse(payload.toString());
+    if (!Array.isArray(parsed)) throw new Error("not an array");
+    routines = parsed;
+  } catch (err) {
+    console.warn("Ignoring malformed routines payload:", payload.toString(), err);
+    return;
+  }
+  renderRoutines();
+}
+
+function renderRoutines() {
+  const list = $("routine-list");
+  $("routines-empty").hidden = routines.length > 0;
+  $("routine-new").disabled = !client || routines.length >= MAX_ROUTINES;
+  list.replaceChildren();
+
+  for (const r of routines) {
+    const item = document.createElement("div");
+    item.className = "routine-item" + (r.enabled ? "" : " disabled");
+
+    const info = document.createElement("div");
+    info.className = "routine-info";
+    const title = document.createElement("div");
+    title.className = "routine-title";
+    title.textContent = `${r.trigger?.at || "??:??"} · ${r.name || `Routine #${r.id}`}`;
+    const meta = document.createElement("div");
+    meta.className = "routine-meta";
+    const actionsText = Array.isArray(r.actions) ? r.actions.map(formatActionSummary).join(" · ") : "";
+    meta.textContent = `${formatDays(r.trigger?.days)} — ${actionsText}`;
+    info.append(title, meta);
+
+    const controls = document.createElement("div");
+    controls.className = "routine-controls";
+
+    const sw = document.createElement("button");
+    sw.type = "button";
+    sw.className = "switch";
+    sw.setAttribute("role", "switch");
+    sw.setAttribute("aria-checked", String(Boolean(r.enabled)));
+    sw.setAttribute("aria-label", `Enable ${r.name || `routine ${r.id}`}`);
+    sw.disabled = !client;
+    sw.addEventListener("click", () => {
+      const updated = routines.map((item) => (item.id === r.id ? { ...item, enabled: !item.enabled } : item));
+      publishRoutines(updated);
+    });
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "secondary small-btn";
+    editBtn.textContent = "Edit";
+    editBtn.disabled = !client;
+    editBtn.addEventListener("click", () => openRoutineForm(r));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "secondary small-btn";
+    delBtn.textContent = "Delete";
+    delBtn.disabled = !client;
+    delBtn.addEventListener("click", () => {
+      publishRoutines(routines.filter((item) => item.id !== r.id));
+    });
+
+    controls.append(sw, editBtn, delBtn);
+    item.append(info, controls);
+    list.append(item);
+  }
+}
+
+function renderDayChips() {
+  const container = $("r-days");
+  container.replaceChildren();
+  for (const day of WEEKDAYS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "day-chip";
+    btn.textContent = day.label;
+    btn.setAttribute("aria-pressed", String(draftDays.has(day.key)));
+    btn.addEventListener("click", () => {
+      if (draftDays.has(day.key)) draftDays.delete(day.key);
+      else draftDays.add(day.key);
+      renderDayChips();
+    });
+    container.append(btn);
+  }
+}
+
+function availableDeviceOptions() {
+  const list = sortedDevices();
+  if (list.length > 0) {
+    return list.map((d) => ({
+      type: KIND_TO_ACTION[d.kind],
+      device: d.id,
+      label: `Room ${d.room} — ${KIND_LABEL[d.kind]} ${d.id}`,
+    }));
+  }
+  return [
+    { type: "LIGHT_SET", device: 1, label: "Room 1 — Light 1" },
+    { type: "LIGHT_SET", device: 2, label: "Room 1 — Light 2" },
+    { type: "LIGHT_SET", device: 3, label: "Room 1 — Light 3" },
+    { type: "TRAFFIC_SET", device: 1, label: "Room 1 — Traffic light 1" },
+    { type: "RGB_SET", device: 1, label: "Room 1 — RGB light 1" },
+  ];
+}
+
+function defaultActionValue(type) {
+  if (type === "RGB_SET") return "#ff8000";
+  if (type === "TRAFFIC_SET") return 4;
+  return 100;
+}
+
+function renderActionRows() {
+  const container = $("r-actions");
+  const options = availableDeviceOptions();
+  const maxForDevices = Math.min(MAX_ROUTINE_ACTIONS, options.length);
+  $("r-add-action").disabled = draftActions.length >= maxForDevices;
+  container.replaceChildren();
+
+  draftActions.forEach((action, index) => {
+    const row = document.createElement("div");
+    row.className = "action-row";
+
+    const otherUsed = new Set(
+      draftActions.filter((_, i) => i !== index).map((a) => `${a.type}:${a.device}`)
+    );
+
+    const select = document.createElement("select");
+    const currentKey = `${action.type}:${action.device}`;
+    let hasCurrent = false;
+    for (const opt of options) {
+      const key = `${opt.type}:${opt.device}`;
+      const el = document.createElement("option");
+      el.value = key;
+      el.textContent = otherUsed.has(key) ? `${opt.label} (already added)` : opt.label;
+      el.disabled = otherUsed.has(key);
+      if (key === currentKey) {
+        el.selected = true;
+        hasCurrent = true;
+      }
+      select.append(el);
+    }
+    if (!hasCurrent) {
+      const el = document.createElement("option");
+      el.value = currentKey;
+      el.textContent = `${action.type} #${action.device}`;
+      el.selected = true;
+      select.append(el);
+    }
+    select.addEventListener("change", () => {
+      const [type, devStr] = select.value.split(":");
+      const prevType = action.type;
+      action.type = type;
+      action.device = Number(devStr);
+      if (type !== prevType) action.value = defaultActionValue(type);
+      renderActionRows();
+    });
+    row.append(select);
+
+    const valWrap = document.createElement("div");
+    valWrap.className = "action-value";
+    if (action.type === "RGB_SET") {
+      const hex = HEX_COLOR_RE.test(String(action.value)) ? String(action.value).toLowerCase() : "#000000";
+      const picker = document.createElement("input");
+      picker.type = "color";
+      picker.className = "color-picker";
+      picker.value = hex;
+      picker.addEventListener("input", () => {
+        action.value = picker.value.toLowerCase();
+      });
+      const offBtn = document.createElement("button");
+      offBtn.type = "button";
+      offBtn.className = "secondary lamp-off";
+      offBtn.textContent = "Off";
+      offBtn.addEventListener("click", () => {
+        action.value = "#000000";
+        renderActionRows();
+      });
+      valWrap.append(picker, offBtn);
+    } else if (action.type === "TRAFFIC_SET") {
+      const mask = Number(action.value) || 0;
+      for (const lamp of TRAFFIC_LAMPS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `lamp lamp-${lamp.key}`;
+        btn.textContent = lamp.short;
+        btn.setAttribute("aria-pressed", String((mask & lamp.bit) !== 0));
+        btn.addEventListener("click", () => {
+          action.value = mask ^ lamp.bit;
+          renderActionRows();
+        });
+        valWrap.append(btn);
+      }
+    } else {
+      const stateSel = document.createElement("select");
+      for (const [val, label] of [[100, "On"], [0, "Off"]]) {
+        const el = document.createElement("option");
+        el.value = String(val);
+        el.textContent = label;
+        if ((Number(action.value) > 0 ? 100 : 0) === val) el.selected = true;
+        stateSel.append(el);
+      }
+      stateSel.addEventListener("change", () => {
+        action.value = Number(stateSel.value);
+      });
+      valWrap.append(stateSel);
+    }
+    row.append(valWrap);
+
+    if (draftActions.length > 1) {
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "secondary small-btn action-remove";
+      rmBtn.textContent = "×";
+      rmBtn.title = "Remove action";
+      rmBtn.addEventListener("click", () => {
+        draftActions.splice(index, 1);
+        renderActionRows();
+      });
+      row.append(rmBtn);
+    }
+    container.append(row);
+  });
+}
+
+function defaultRoutineTime() {
+  // Default to the next minute (using the board's RTC time if known) for fast testing.
+  const rtcMatch = typeof lastStatus?.rtc === "string" && /^(\d{2}):(\d{2})/.exec(lastStatus.rtc);
+  let totalMin;
+  if (rtcMatch) {
+    totalMin = (Number(rtcMatch[1]) * 60 + Number(rtcMatch[2]) + 1) % 1440;
+  } else {
+    const now = new Date(Date.now() + 60000);
+    totalMin = now.getHours() * 60 + now.getMinutes();
+  }
+  const hh = String(Math.floor(totalMin / 60)).padStart(2, "0");
+  const mm = String(totalMin % 60).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function openRoutineForm(existing = null) {
+  showRoutineError("");
+  editingRoutineId = existing ? existing.id : null;
+  $("routine-form-title").textContent = existing ? `Edit routine #${existing.id}` : "New routine";
+  $("r-name").value = existing ? existing.name || "" : "";
+  $("r-time").value = existing ? existing.trigger?.at || defaultRoutineTime() : defaultRoutineTime();
+  const days = existing?.trigger?.days?.length ? existing.trigger.days : WEEKDAYS.map((d) => d.key);
+  draftDays = new Set(days.map((d) => String(d).toLowerCase()));
+  if (existing && Array.isArray(existing.actions) && existing.actions.length > 0) {
+    draftActions = existing.actions.map((a) => ({ type: a.type, device: a.device, value: a.value }));
+  } else {
+    const first = availableDeviceOptions()[0];
+    draftActions = [{ type: first.type, device: first.device, value: defaultActionValue(first.type) }];
+  }
+  renderDayChips();
+  renderActionRows();
+  $("routine-form").hidden = false;
+  $("r-name").focus();
+}
+
+function closeRoutineForm() {
+  $("routine-form").hidden = true;
+  editingRoutineId = null;
+  showRoutineError("");
+}
+
 function showDashboard(visible) {
   $("login").hidden = visible;
   $("dashboard").hidden = !visible;
   $("rooms").hidden = !visible;
+  $("routines").hidden = !visible;
 }
 
 function connect(url, username, password) {
@@ -307,13 +661,15 @@ function connect(url, username, password) {
     button.disabled = false;
     setConn("Connected", "on");
     showDashboard(true);
-    client.subscribe([STATUS_TOPIC, STATE_FILTER], { qos: 1 }, (err) => {
+    renderRoutines();
+    client.subscribe([STATUS_TOPIC, STATE_FILTER, ROUTINES_TOPIC], { qos: 1 }, (err) => {
       if (err) console.error("Subscribe failed:", err);
     });
   });
 
   client.on("message", (topic, payload) => {
     if (topic === STATUS_TOPIC) onStatusMessage(payload);
+    else if (topic === ROUTINES_TOPIC) onRoutinesMessage(payload);
     else onStateMessage(topic, payload);
   });
 
@@ -349,9 +705,12 @@ function disconnect() {
   }
   lastStatus = null;
   devices.clear();
+  routines = [];
+  closeRoutineForm();
   $("latency").textContent = "";
   renderStatus();
   renderRooms();
+  renderRoutines();
   showDashboard(false);
   setConn("Disconnected", "off");
   $("login-form").querySelector("button").disabled = false;
@@ -373,6 +732,56 @@ function init() {
   });
 
   $("disconnect").addEventListener("click", disconnect);
+  $("routine-new").addEventListener("click", () => openRoutineForm(null));
+  $("routine-cancel").addEventListener("click", closeRoutineForm);
+  $("r-add-action").addEventListener("click", () => {
+    const options = availableDeviceOptions();
+    if (draftActions.length >= Math.min(MAX_ROUTINE_ACTIONS, options.length)) return;
+    const used = new Set(draftActions.map((a) => `${a.type}:${a.device}`));
+    const next = options.find((o) => !used.has(`${o.type}:${o.device}`));
+    if (!next) return;
+    draftActions.push({ type: next.type, device: next.device, value: defaultActionValue(next.type) });
+    renderActionRows();
+  });
+  $("routine-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    showRoutineError("");
+    const name = $("r-name").value.trim();
+    const at = $("r-time").value.trim();
+    if (!name || !/^\d{2}:\d{2}$/.test(at)) {
+      showRoutineError("Enter a routine name and valid HH:MM time.");
+      return;
+    }
+    if (draftDays.size === 0) {
+      showRoutineError("Select at least one day.");
+      return;
+    }
+    const keys = new Set(draftActions.map((a) => `${a.type}:${a.device}`));
+    if (keys.size !== draftActions.length) {
+      showRoutineError("Each device can appear only once per routine.");
+      return;
+    }
+    const existing = editingRoutineId !== null ? routines.find((r) => r.id === editingRoutineId) : null;
+    const nextId = existing
+      ? existing.id
+      : routines.reduce((maxId, r) => Math.max(maxId, Number(r.id) || 0), 0) + 1;
+    const entry = {
+      id: nextId,
+      name,
+      trigger: {
+        event: "TIME",
+        at,
+        days: WEEKDAYS.filter((d) => draftDays.has(d.key)).map((d) => d.key),
+      },
+      conditions: [],
+      actions: draftActions.map((a) => ({ type: a.type, device: a.device, value: a.value })),
+      enabled: existing ? Boolean(existing.enabled) : true,
+    };
+    const nextList = existing
+      ? routines.map((r) => (r.id === existing.id ? entry : r))
+      : [...routines, entry];
+    if (publishRoutines(nextList)) closeRoutineForm();
+  });
 
   setInterval(() => {
     if (lastStatus && lastStatus.online === true) renderStatus();

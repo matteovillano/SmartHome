@@ -385,6 +385,7 @@ T1 latency (50 trials, median ≤ 200 ms) · T2 rules and override · T3 offline
 - [x] RYG traffic-light API (`TRAFFIC_SET` / `TrafficMask` 0..7, M4 driver, M7 bus API, MQTT `traffic1`, web app R/Y/G controls, `tests/m4/test_traffic_light`)
 - [x] 4-pin PWM RGB LED API (`RGB_SET` / `#rrggbb`, M4 `rgblights`, M7 `rgblight`, MQTT `rgb1`, web app color picker, `tests/m4/test_rgb_light`) + 2 extra single LEDs (`light2` on `D6`, `light3` on `D7`)
 - [x] SD2405AL I2C RTC (`0x32` on M4 `Wire` `D11/D12`, emits `TIME_TICK` on minute change + `shb_set_time` RPC, M7 `scheduler` clock API, `tests/m4/test_rtc_sd2405`)
+- [x] Scheduled routines end-to-end (FR5/FR9/FR10): M7 `routines` engine + QSPI `TDBStore` persistence (`14 MB` slice), MQTT `home/system/routines` (retained), Web App routine editor + RTC clock in dashboard
 - [ ] Pin assignments in `config.h` (placeholders until the wiring is fixed)
 - [ ] Phase 1 – Modules developed in parallel with stubs
 - [ ] Phase 2 – Integration (MVP: all Must requirements)

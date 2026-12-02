@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Smart Home Brain</title>
-  <link rel="stylesheet" href="src/style.css">
+  <link rel="stylesheet" href="src/style.css?v=5">
   <!-- Vendored (not from a CDN) so the page works on a LAN without internet (NFR3). -->
   <script src="vendor/mqtt.min.js"></script>
-  <script src="src/app.js" defer></script>
+  <script src="src/app.js?v=5" defer></script>
 </head>
 <body>
   <header>
@@ -40,6 +40,7 @@
       </div>
       <p id="board-state" class="board board-unknown">Waiting for status…</p>
       <dl class="stats">
+        <div><dt>Board clock (RTC)</dt><dd id="rtc-clock">–</dd></div>
         <div><dt>Uptime</dt><dd id="uptime">–</dd></div>
         <div><dt>Errors</dt><dd id="errors">–</dd></div>
         <div><dt>Firmware</dt><dd id="fw">–</dd></div>
@@ -53,6 +54,46 @@
       <p id="rooms-empty" class="muted">No devices yet: waiting for the board to publish its state.</p>
       <div id="room-list" class="room-list"></div>
       <p id="latency" class="muted small"></p>
+    </section>
+
+    <section id="routines" class="card" hidden>
+      <div class="card-head">
+        <h2>Routines</h2>
+        <button id="routine-new" class="secondary" type="button">+ New routine</button>
+      </div>
+      <p id="routines-empty" class="muted">No scheduled routines yet.</p>
+      <div id="routine-list" class="routine-list"></div>
+
+      <form id="routine-form" class="routine-form" hidden>
+        <h3 id="routine-form-title">New routine</h3>
+        <div class="form-row">
+          <label>Name
+            <input id="r-name" type="text" maxlength="31" placeholder="e.g. Evening lights" required>
+          </label>
+          <label>Time (RTC)
+            <input id="r-time" type="time" required>
+          </label>
+        </div>
+
+        <div class="field">
+          <span class="field-label">Days</span>
+          <div id="r-days" class="day-chips"></div>
+        </div>
+
+        <div class="field">
+          <div class="field-head">
+            <span class="field-label">Actions</span>
+            <button id="r-add-action" class="secondary small-btn" type="button">+ Add action</button>
+          </div>
+          <div id="r-actions" class="action-list"></div>
+        </div>
+
+        <p id="routine-error" class="error" hidden></p>
+        <div class="form-actions">
+          <button type="submit">Save routine</button>
+          <button id="routine-cancel" class="secondary" type="button">Cancel</button>
+        </div>
+      </form>
     </section>
   </main>
 </body>

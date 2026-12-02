@@ -5,6 +5,8 @@
 #include <WiFi.h>
 #include <config.h>
 #include <mbed.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "mqtt_topics.h"
 #include "platform/CircularBuffer.h"
@@ -18,7 +20,8 @@ struct OutMessage {
 };
 
 constexpr size_t LAST_ERROR_LEN = 48;
-constexpr size_t STATUS_JSON_LEN = 192;
+constexpr size_t CLOCK_TEXT_LEN = 20;
+constexpr size_t STATUS_JSON_LEN = 224;
 constexpr const char* OFFLINE_PAYLOAD = "{\"online\":false}";
 
 netlink::NetConfig cfg;
@@ -28,13 +31,21 @@ rtos::Thread netThread(osPriorityNormal, NET_THREAD_STACK_BYTES, nullptr, "net")
 WiFiClient wifiClient;
 MqttClient mqtt(wifiClient);
 
-// Shared with other threads through reportError()/isOnline().
-rtos::Mutex errorMutex;
+// Shared with other threads through reportError()/setClockText()/isOnline().
+rtos::Mutex statusMutex;
 uint32_t errorCount = 0;
 char lastError[LAST_ERROR_LEN] = "";
+char clockText[CLOCK_TEXT_LEN] = "";
 volatile bool statusDirty = false;
 volatile bool online = false;
 volatile bool resyncRequested = false;
+
+// Shared buffers for the larger home/system/routines JSON payload.
+rtos::Mutex routinesMutex;
+char pendingInRoutines[ROUTINES_JSON_MAX_LEN] = "";
+bool hasPendingInRoutines = false;
+char pendingOutRoutines[ROUTINES_JSON_MAX_LEN] = "";
+bool hasPendingOutRoutines = false;
 
 // Producers: any thread. Consumer: the network thread.
 mbed::CircularBuffer<OutMessage, MQTT_OUT_QUEUE_SIZE> outQueue;
@@ -62,17 +73,20 @@ void jsonEscape(const char* in, char* out, size_t outLen) {
 }
 
 bool publishStatus() {
-  char escaped[LAST_ERROR_LEN * 2];
+  char escapedError[LAST_ERROR_LEN * 2];
+  char escapedClock[CLOCK_TEXT_LEN * 2];
   uint32_t errors;
   {
-    rtos::ScopedMutexLock lock(errorMutex);
+    rtos::ScopedMutexLock lock(statusMutex);
     errors = errorCount;
-    jsonEscape(lastError, escaped, sizeof escaped);
+    jsonEscape(lastError, escapedError, sizeof escapedError);
+    jsonEscape(clockText, escapedClock, sizeof escapedClock);
   }
   char payload[STATUS_JSON_LEN];
   snprintf(payload, sizeof payload,
-           "{\"online\":true,\"uptime_s\":%lu,\"errors\":%lu,\"last_error\":\"%s\",\"fw\":\"%s\"}",
-           static_cast<unsigned long>(millis() / 1000), static_cast<unsigned long>(errors), escaped, FW_VERSION);
+           "{\"online\":true,\"uptime_s\":%lu,\"errors\":%lu,\"last_error\":\"%s\",\"fw\":\"%s\",\"rtc\":\"%s\"}",
+           static_cast<unsigned long>(millis() / 1000), static_cast<unsigned long>(errors),
+           escapedError, FW_VERSION, escapedClock);
 
   if (!mqtt.beginMessage(TOPIC_STATUS, /*retain=*/true, /*qos=*/1)) return false;
   mqtt.print(payload);
@@ -81,14 +95,45 @@ bool publishStatus() {
   return true;
 }
 
+void onRoutinesMessage(int size) {
+  static char buf[ROUTINES_JSON_MAX_LEN];
+  size_t n = 0;
+  while (mqtt.available()) {
+    int c = mqtt.read();
+    if (c < 0) break;
+    if (n < sizeof buf - 1) buf[n++] = static_cast<char>(c);
+  }
+  buf[n] = '\0';
+
+  if (size >= static_cast<int>(sizeof buf)) {
+    netlink::reportError("routines JSON too long");
+    return;
+  }
+
+  rtos::ScopedMutexLock lock(routinesMutex);
+  memcpy(pendingInRoutines, buf, n + 1);
+  hasPendingInRoutines = true;
+}
+
 // Called by mqtt.poll() (network thread) for every incoming message.
 void onMqttMessage(int size) {
   char topic[TOPIC_MAX_LEN];
-  char payload[PAYLOAD_MAX_LEN];
   String t = mqtt.messageTopic();
   strncpy(topic, t.c_str(), sizeof topic - 1);
   topic[sizeof topic - 1] = '\0';
 
+  if (t.length() >= sizeof topic) {
+    while (mqtt.available()) mqtt.read();
+    netlink::reportError("MQTT topic too long");
+    return;
+  }
+
+  if (strcmp(topic, TOPIC_ROUTINES) == 0) {
+    onRoutinesMessage(size);
+    return;
+  }
+
+  char payload[PAYLOAD_MAX_LEN];
   size_t n = 0;
   while (mqtt.available()) {
     int c = mqtt.read();
@@ -96,7 +141,7 @@ void onMqttMessage(int size) {
   }
   payload[n] = '\0';
 
-  if (size >= static_cast<int>(sizeof payload) || t.length() >= sizeof topic) {
+  if (size >= static_cast<int>(sizeof payload)) {
     netlink::reportError("MQTT message too long");
     return;
   }
@@ -109,6 +154,26 @@ void drainOutQueue() {
     if (!mqtt.beginMessage(message.topic, message.retain, /*qos=*/1)) return;
     mqtt.print(message.payload);
     if (!mqtt.endMessage()) return;
+  }
+
+  static char routinesOut[ROUTINES_JSON_MAX_LEN];
+  bool sendRoutines = false;
+  {
+    rtos::ScopedMutexLock lock(routinesMutex);
+    if (hasPendingOutRoutines) {
+      strncpy(routinesOut, pendingOutRoutines, sizeof routinesOut - 1);
+      routinesOut[sizeof routinesOut - 1] = '\0';
+      hasPendingOutRoutines = false;
+      sendRoutines = true;
+    }
+  }
+  if (sendRoutines) {
+    unsigned long len = static_cast<unsigned long>(strlen(routinesOut));
+    // Pass explicit length so ArduinoMqttClient streams payloads larger than 256 bytes.
+    if (mqtt.beginMessage(TOPIC_ROUTINES, len, /*retain=*/true, /*qos=*/1)) {
+      mqtt.print(routinesOut);
+      mqtt.endMessage();
+    }
   }
 }
 
@@ -160,7 +225,10 @@ bool ensureMqtt() {
   }
   mqtt.onMessage(onMqttMessage);
   if (!mqtt.subscribe(TOPIC_SET_FILTER, /*qos=*/1)) {
-    netlink::reportError("MQTT subscribe failed");
+    netlink::reportError("MQTT subscribe set failed");
+  }
+  if (!mqtt.subscribe(TOPIC_ROUTINES, /*qos=*/1)) {
+    netlink::reportError("MQTT subscribe routines failed");
   }
   wasConnected = true;
   online = true;
@@ -200,13 +268,23 @@ void begin(const NetConfig& config) {
 
 void reportError(const char* message) {
   {
-    rtos::ScopedMutexLock lock(errorMutex);
+    rtos::ScopedMutexLock lock(statusMutex);
     errorCount++;
     strncpy(lastError, message, LAST_ERROR_LEN - 1);
     lastError[LAST_ERROR_LEN - 1] = '\0';
   }
   statusDirty = true;
   log(message);
+}
+
+void setClockText(const char* text) {
+  if (text == nullptr) return;
+  {
+    rtos::ScopedMutexLock lock(statusMutex);
+    strncpy(clockText, text, CLOCK_TEXT_LEN - 1);
+    clockText[CLOCK_TEXT_LEN - 1] = '\0';
+  }
+  statusDirty = true;
 }
 
 bool isOnline() { return online; }
@@ -224,7 +302,27 @@ bool publish(const char* topic, const char* payload, bool retain) {
   return true;
 }
 
+bool publishRoutines(const char* json) {
+  if (!online || json == nullptr) return false;
+  size_t len = strlen(json);
+  if (len == 0 || len >= ROUTINES_JSON_MAX_LEN) return false;
+  rtos::ScopedMutexLock lock(routinesMutex);
+  memcpy(pendingOutRoutines, json, len + 1);
+  hasPendingOutRoutines = true;
+  return true;
+}
+
 void setSetHandler(SetHandler handler) { setHandler = handler; }
+
+bool takePendingRoutines(char* out, size_t outLen) {
+  if (out == nullptr || outLen < 2) return false;
+  rtos::ScopedMutexLock lock(routinesMutex);
+  if (!hasPendingInRoutines) return false;
+  strncpy(out, pendingInRoutines, outLen - 1);
+  out[outLen - 1] = '\0';
+  hasPendingInRoutines = false;
+  return true;
+}
 
 bool takeResyncRequest() {
   if (!resyncRequested) return false;

@@ -11,6 +11,7 @@ void setup() {
   Serial.begin(SERIAL_BAUD);  // no while (!Serial): the board must run without USB
   state::begin();             // subscribe to the bus before anything can publish
   scheduler::begin();         // capture TIME_TICK events from the M4 SD2405 RTC
+  routines::begin();          // restore routines from QSPI flash and listen for TIME_TICK
   mqttbridge::begin();
   m4link::begin();            // also boots the M4
   // Returns immediately: WiFi and MQTT connect in their own thread, so the

@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include "../comms/m4_link.h"
+#include "../comms/net_link.h"
 #include "../core/event_bus.h"
 
 namespace {
@@ -29,11 +30,11 @@ void onBusMessage(const BusMessage& message) {
 
   char hhmm[8];
   scheduler::formatTime(hhmm, sizeof hhmm);
+  char clockLabel[20];
+  snprintf(clockLabel, sizeof clockLabel, "%s (%s)", hhmm, scheduler::weekdayName(currentWeekday));
+  netlink::setClockText(clockLabel);
   Serial.print("[sched] time ");
-  Serial.print(hhmm);
-  Serial.print(" (");
-  Serial.print(scheduler::weekdayName(currentWeekday));
-  Serial.println(')');
+  Serial.println(clockLabel);
 }
 
 }  // namespace

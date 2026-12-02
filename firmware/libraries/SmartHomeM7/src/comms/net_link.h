@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 // WiFi + MQTT connection of the M7, run in a dedicated thread.
@@ -24,6 +25,9 @@ void begin(const NetConfig& config);
 // Thread-safe. Counted in the status payload and shown as last_error in the web app.
 void reportError(const char* message);
 
+// Thread-safe. Updates the RTC clock string reported in home/system/status (e.g. "23:15 (tue)").
+void setClockText(const char* text);
+
 // True while connected to the broker.
 bool isOnline();
 
@@ -31,10 +35,17 @@ bool isOnline();
 // Returns false (message dropped) while offline or when the queue is full.
 bool publish(const char* topic, const char* payload, bool retain);
 
+// Thread-safe, non-blocking: queues the routines JSON payload for retained publish on home/system/routines.
+bool publishRoutines(const char* json);
+
 // Called in the NETWORK THREAD for each message on home/+/+/set. The handler must
 // only hand data over to thread-safe code (e.g. bus::publish). Set before begin().
 using SetHandler = void (*)(const char* topic, const char* payload);
 void setSetHandler(SetHandler handler);
+
+// Thread-safe. Copies the latest home/system/routines payload received from MQTT into `out`.
+// Returns false when no new routines payload is waiting.
+bool takePendingRoutines(char* out, size_t outLen);
 
 // True once after every successful (re)connect; then false until the next one.
 bool takeResyncRequest();
