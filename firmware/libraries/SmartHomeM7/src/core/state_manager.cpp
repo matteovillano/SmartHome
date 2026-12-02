@@ -5,6 +5,7 @@
 #include <stdio.h>
 
 #include "../comms/m4_link.h"
+#include "../logic/override_manager.h"
 #include "event_bus.h"
 
 namespace {
@@ -12,6 +13,11 @@ namespace {
 int16_t lightLevels[LIGHT_COUNT] = {};      // the M4 starts with every light off
 int16_t trafficMasks[TRAFFIC_COUNT] = {};   // the M4 starts with every traffic light off
 int32_t rgbColors[RGB_COUNT] = {};          // the M4 starts with every RGB light off
+
+int16_t roomMotion[ROOM_COUNT] = {};        // 0 = clear, 1 = motion detected
+int16_t roomLightLux[ROOM_COUNT] = {};      // latest ambient light reading (lux)
+bool hasRoomMotion[ROOM_COUNT] = {};
+bool hasRoomLight[ROOM_COUNT] = {};
 
 const char* sourceName(CommandSource source) {
   switch (source) {
@@ -21,6 +27,23 @@ const char* sourceName(CommandSource source) {
     case CommandSource::SCHEDULER: return "scheduler";
   }
   return "?";
+}
+
+bool isManualSource(CommandSource source) {
+  return source == CommandSource::REMOTE || source == CommandSource::BUTTON;
+}
+
+bool checkOverride(const BusMessage& message, const char* kind) {
+  if (message.source != CommandSource::RULE) return true;
+  if (!overrides::isBlocked(message.command.type, message.command.device)) return true;
+  Serial.print("[state] blocked rule on ");
+  Serial.print(kind);
+  Serial.print(' ');
+  Serial.print(message.command.device);
+  Serial.print(" (manual override ");
+  Serial.print(overrides::remainingMs(message.command.type, message.command.device) / 1000);
+  Serial.println(" s left)");
+  return false;
 }
 
 void publishState(CommandType type, uint8_t device, int32_t value) {
@@ -51,7 +74,9 @@ void handleLightCommand(const BusMessage& message) {
     Serial.println("[state] unknown light id");
     return;
   }
-  // TODO (FR7): ask the override manager whether a RULE command is allowed now.
+  if (!checkOverride(message, "light")) return;
+  if (isManualSource(message.source)) overrides::recordManual(LIGHT_SET, requested.device);
+
   int16_t value = static_cast<int16_t>(
       constrain(requested.value, static_cast<int32_t>(0), static_cast<int32_t>(100)));
   m4link::sendCommand(Command{LIGHT_SET, requested.device, value});
@@ -74,7 +99,9 @@ void handleTrafficCommand(const BusMessage& message) {
     Serial.println("[state] invalid traffic light mask");
     return;
   }
-  // TODO (FR7): ask the override manager whether a RULE command is allowed now.
+  if (!checkOverride(message, "traffic")) return;
+  if (isManualSource(message.source)) overrides::recordManual(TRAFFIC_SET, requested.device);
+
   int16_t mask = static_cast<int16_t>(requested.value);
   m4link::sendCommand(Command{TRAFFIC_SET, requested.device, mask});
   trafficMasks[requested.device - 1] = mask;
@@ -96,7 +123,9 @@ void handleRgbCommand(const BusMessage& message) {
     Serial.println("[state] invalid rgb color");
     return;
   }
-  // TODO (FR7): ask the override manager whether a RULE command is allowed now.
+  if (!checkOverride(message, "rgb")) return;
+  if (isManualSource(message.source)) overrides::recordManual(RGB_SET, requested.device);
+
   int32_t rgb = requested.value;
   m4link::sendCommand(Command{RGB_SET, requested.device, rgb});
   rgbColors[requested.device - 1] = rgb;
@@ -126,12 +155,32 @@ void handleCommand(const BusMessage& message) {
   }
 }
 
+void handleSensorEvent(const Event& event) {
+  if (event.room < 1 || event.room > ROOM_COUNT) return;
+  switch (event.type) {
+    case MOTION:
+      roomMotion[event.room - 1] = event.value != 0 ? 1 : 0;
+      hasRoomMotion[event.room - 1] = true;
+      break;
+    case LIGHT_LEVEL:
+      roomLightLux[event.room - 1] = event.value < 0 ? 0 : event.value;
+      hasRoomLight[event.room - 1] = true;
+      break;
+    case BUTTON:
+    case TIME_TICK:
+    case REMOTE_COMMAND:
+      break;
+  }
+}
+
 void onBusMessage(const BusMessage& message) {
   switch (message.kind) {
     case BusKind::COMMAND_REQUEST:
       handleCommand(message);
       break;
-    case BusKind::SENSOR_EVENT:  // TODO (phase 1): record sensor values
+    case BusKind::SENSOR_EVENT:
+      handleSensorEvent(message.event);
+      break;
     case BusKind::STATE_CHANGED:
       break;
   }
@@ -157,6 +206,20 @@ int32_t rgbLight(uint8_t device) {
   if (device < 1 || device > RGB_COUNT) return -1;
   return rgbColors[device - 1];
 }
+
+int16_t motion(uint8_t room) {
+  if (room < 1 || room > ROOM_COUNT) return -1;
+  return roomMotion[room - 1];
+}
+
+int16_t lightLux(uint8_t room) {
+  if (room < 1 || room > ROOM_COUNT) return -1;
+  return roomLightLux[room - 1];
+}
+
+bool hasMotion(uint8_t room) { return room >= 1 && room <= ROOM_COUNT && hasRoomMotion[room - 1]; }
+
+bool hasLightLux(uint8_t room) { return room >= 1 && room <= ROOM_COUNT && hasRoomLight[room - 1]; }
 
 void publishAll() {
   for (uint8_t d = 1; d <= LIGHT_COUNT; ++d) publishState(LIGHT_SET, d, lightLevels[d - 1]);

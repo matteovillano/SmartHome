@@ -201,7 +201,34 @@ button.secondary { background: transparent; color: var(--muted); border: 1px sol
 .swatch[aria-pressed="true"] { border-color: var(--text); transform: scale(1.1); }
 .swatch:disabled { cursor: not-allowed; opacity: 0.45; }
 
-#routines { margin-top: 16px; }
+#routines, #rules { margin-top: 16px; }
+.sensors-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.sensor-pill {
+  font-size: 0.78rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--unknown-bg);
+  color: var(--muted);
+}
+.sensor-pill.active { background: var(--ok-bg); color: var(--ok); }
+.routine-form select {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.cond-val {
+  width: 84px;
+  padding: 5px 8px;
+  font-size: 0.9rem;
+}
 .routine-list { display: grid; gap: 10px; }
 .routine-item {
   display: flex;

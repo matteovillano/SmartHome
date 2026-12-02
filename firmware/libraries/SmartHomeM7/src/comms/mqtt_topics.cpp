@@ -62,6 +62,16 @@ bool formatDeviceTopic(char* out, size_t outLen, CommandType type, uint8_t devic
   return n > 0 && static_cast<size_t>(n) < outLen;
 }
 
+bool formatSensorTopic(char* out, size_t outLen, EventType type, uint8_t room) {
+  if (room < 1 || room > ROOM_COUNT) return false;
+  const char* sensor = nullptr;
+  if (type == MOTION) sensor = "motion";
+  else if (type == LIGHT_LEVEL) sensor = "light";
+  else return false;
+  int n = snprintf(out, outLen, "home/room%u/sensor/%s", room, sensor);
+  return n > 0 && static_cast<size_t>(n) < outLen;
+}
+
 bool parseSetTopic(const char* topic, CommandType& type, uint8_t& device) {
   unsigned room = 0, id = 0;
   char kind[16] = {};

@@ -5,9 +5,12 @@
 
 const STATUS_TOPIC = "home/system/status";
 const ROUTINES_TOPIC = "home/system/routines";
+const RULES_TOPIC = "home/system/rules";
 const STATE_FILTER = "home/+/+/state";
+const SENSOR_FILTER = "home/+/sensor/+";
 // home/room<R>/<kind><N>/state, see README "MQTT topics".
 const STATE_TOPIC_RE = /^home\/room(\d+)\/(light|shutter|relay|traffic|rgb)(\d+)\/state$/;
+const SENSOR_TOPIC_RE = /^home\/room(\d+)\/sensor\/(motion|light)$/;
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
 const KIND_LABEL = { light: "Light", shutter: "Shutter", relay: "Relay", traffic: "Traffic light", rgb: "RGB light" };
 const KIND_TO_ACTION = {
@@ -36,6 +39,10 @@ const WEEKDAYS = [
 const MAX_ROUTINES = 12;
 const MAX_ROUTINE_ACTIONS = 16;
 const ROUTINES_JSON_MAX_BYTES = 4096;
+const MAX_RULES = 12;
+const MAX_RULE_CONDITIONS = 4;
+const RULES_JSON_MAX_BYTES = 4096;
+const COMPARE_OPS = ["<", "<=", "==", "!=", ">=", ">"];
 const TRAFFIC_LAMPS = [
   { bit: 1, key: "red", short: "R", name: "Red" },
   { bit: 2, key: "yellow", short: "Y", name: "Yellow" },
@@ -60,10 +67,15 @@ let everConnected = false; // distinguishes "wrong URL" from a later network dro
 // Devices are discovered from the board's retained state topics, so the page
 // needs no copy of config.h. Key: "room1/light1".
 const devices = new Map(); // key -> { room, kind, id, value, pendingSince }
+const sensors = new Map(); // room -> { motion?: number, light?: number }
 let routines = [];         // array of routine objects synced via home/system/routines
 let editingRoutineId = null;
 let draftActions = [];
 let draftDays = new Set();
+let rules = [];            // array of rule objects synced via home/system/rules
+let editingRuleId = null;
+let draftRuleConditions = [];
+let draftRuleActions = [];
 
 function loadPrefs() {
   try {
@@ -166,13 +178,36 @@ function renderRooms() {
     if (!rooms.has(d.room)) rooms.set(d.room, []);
     rooms.get(d.room).push(d);
   }
+  for (const room of sensors.keys()) {
+    if (!rooms.has(room)) rooms.set(room, []);
+  }
+  $("rooms-empty").hidden = rooms.size > 0;
 
-  for (const [room, roomDevices] of rooms) {
+  for (const [room, roomDevices] of [...rooms.entries()].sort((a, b) => a[0] - b[0])) {
     const card = document.createElement("div");
     card.className = "room";
     const title = document.createElement("h3");
     title.textContent = `Room ${room}`;
     card.append(title);
+
+    const roomSensors = sensors.get(room);
+    if (roomSensors && (roomSensors.motion !== undefined || roomSensors.light !== undefined)) {
+      const strip = document.createElement("div");
+      strip.className = "sensors-strip";
+      if (roomSensors.motion !== undefined) {
+        const pill = document.createElement("span");
+        pill.className = "sensor-pill" + (roomSensors.motion > 0 ? " active" : "");
+        pill.textContent = roomSensors.motion > 0 ? "Motion: Detected" : "Motion: Clear";
+        strip.append(pill);
+      }
+      if (roomSensors.light !== undefined) {
+        const pill = document.createElement("span");
+        pill.className = "sensor-pill";
+        pill.textContent = `Light: ${roomSensors.light} lux`;
+        strip.append(pill);
+      }
+      card.append(strip);
+    }
 
     for (const d of roomDevices) {
       const row = document.createElement("div");
@@ -480,19 +515,18 @@ function defaultActionValue(type) {
   return 100;
 }
 
-function renderActionRows() {
-  const container = $("r-actions");
+function renderActionsInto(container, addBtn, actionsList) {
   const options = availableDeviceOptions();
   const maxForDevices = Math.min(MAX_ROUTINE_ACTIONS, options.length);
-  $("r-add-action").disabled = draftActions.length >= maxForDevices;
+  addBtn.disabled = actionsList.length >= maxForDevices;
   container.replaceChildren();
 
-  draftActions.forEach((action, index) => {
+  actionsList.forEach((action, index) => {
     const row = document.createElement("div");
     row.className = "action-row";
 
     const otherUsed = new Set(
-      draftActions.filter((_, i) => i !== index).map((a) => `${a.type}:${a.device}`)
+      actionsList.filter((_, i) => i !== index).map((a) => `${a.type}:${a.device}`)
     );
 
     const select = document.createElement("select");
@@ -523,7 +557,7 @@ function renderActionRows() {
       action.type = type;
       action.device = Number(devStr);
       if (type !== prevType) action.value = defaultActionValue(type);
-      renderActionRows();
+      renderActionsInto(container, addBtn, actionsList);
     });
     row.append(select);
 
@@ -544,7 +578,7 @@ function renderActionRows() {
       offBtn.textContent = "Off";
       offBtn.addEventListener("click", () => {
         action.value = "#000000";
-        renderActionRows();
+        renderActionsInto(container, addBtn, actionsList);
       });
       valWrap.append(picker, offBtn);
     } else if (action.type === "TRAFFIC_SET") {
@@ -557,7 +591,7 @@ function renderActionRows() {
         btn.setAttribute("aria-pressed", String((mask & lamp.bit) !== 0));
         btn.addEventListener("click", () => {
           action.value = mask ^ lamp.bit;
-          renderActionRows();
+          renderActionsInto(container, addBtn, actionsList);
         });
         valWrap.append(btn);
       }
@@ -577,20 +611,24 @@ function renderActionRows() {
     }
     row.append(valWrap);
 
-    if (draftActions.length > 1) {
+    if (actionsList.length > 1) {
       const rmBtn = document.createElement("button");
       rmBtn.type = "button";
       rmBtn.className = "secondary small-btn action-remove";
       rmBtn.textContent = "×";
       rmBtn.title = "Remove action";
       rmBtn.addEventListener("click", () => {
-        draftActions.splice(index, 1);
-        renderActionRows();
+        actionsList.splice(index, 1);
+        renderActionsInto(container, addBtn, actionsList);
       });
       row.append(rmBtn);
     }
     container.append(row);
   });
+}
+
+function renderActionRows() {
+  renderActionsInto($("r-actions"), $("r-add-action"), draftActions);
 }
 
 function defaultRoutineTime() {
@@ -634,11 +672,244 @@ function closeRoutineForm() {
   showRoutineError("");
 }
 
+function showRuleError(message) {
+  const el = $("rule-error");
+  el.textContent = message;
+  el.hidden = !message;
+}
+
+function formatTriggerSummary(trigger) {
+  if (!trigger) return "?";
+  const room = `Room ${trigger.room}`;
+  if (trigger.event === "MOTION") {
+    return trigger.value === 0 ? `Motion cleared (${room})` : `Motion detected (${room})`;
+  }
+  if (trigger.event === "LIGHT_LEVEL") return `Light changes (${room})`;
+  if (trigger.event === "BUTTON") return trigger.room === 0 ? "Button (whole house)" : `Button (${room})`;
+  return `${trigger.event} (${room})`;
+}
+
+function formatConditionSummary(c) {
+  const unit = c.sensor === "light" ? " lux" : "";
+  return `${c.sensor} R${c.room} ${c.op} ${c.value}${unit}`;
+}
+
+function publishRules(nextList) {
+  if (!client) return false;
+  const json = JSON.stringify(nextList);
+  if (new TextEncoder().encode(json).length >= RULES_JSON_MAX_BYTES) {
+    showRuleError("Too many rules or long names (max 4 KB JSON).");
+    return false;
+  }
+  rules = nextList;
+  renderRules();
+  client.publish(RULES_TOPIC, json, { qos: 1, retain: true });
+  return true;
+}
+
+function onRulesMessage(payload) {
+  try {
+    const parsed = JSON.parse(payload.toString());
+    if (!Array.isArray(parsed)) throw new Error("not an array");
+    rules = parsed;
+  } catch (err) {
+    console.warn("Ignoring malformed rules payload:", payload.toString(), err);
+    return;
+  }
+  renderRules();
+}
+
+function onSensorMessage(topic, payload) {
+  const m = SENSOR_TOPIC_RE.exec(topic);
+  if (!m) return;
+  const room = Number(m[1]);
+  const sensor = m[2];
+  const value = Number.parseInt(payload.toString().trim(), 10);
+  if (!Number.isFinite(value)) return;
+  const entry = sensors.get(room) || {};
+  entry[sensor] = value;
+  sensors.set(room, entry);
+  renderRooms();
+}
+
+function renderRules() {
+  const list = $("rule-list");
+  $("rules-empty").hidden = rules.length > 0;
+  $("rule-new").disabled = !client || rules.length >= MAX_RULES;
+  list.replaceChildren();
+
+  for (const r of rules) {
+    const item = document.createElement("div");
+    item.className = "routine-item" + (r.enabled ? "" : " disabled");
+
+    const info = document.createElement("div");
+    info.className = "routine-info";
+    const title = document.createElement("div");
+    title.className = "routine-title";
+    title.textContent = r.name || `Rule #${r.id}`;
+    const meta = document.createElement("div");
+    meta.className = "routine-meta";
+    const condsText = Array.isArray(r.conditions) && r.conditions.length > 0
+      ? ` if ${r.conditions.map(formatConditionSummary).join(" AND ")}`
+      : "";
+    const actionsText = Array.isArray(r.actions) ? r.actions.map(formatActionSummary).join(" · ") : "";
+    meta.textContent = `${formatTriggerSummary(r.trigger)}${condsText} → ${actionsText}`;
+    info.append(title, meta);
+
+    const controls = document.createElement("div");
+    controls.className = "routine-controls";
+
+    const sw = document.createElement("button");
+    sw.type = "button";
+    sw.className = "switch";
+    sw.setAttribute("role", "switch");
+    sw.setAttribute("aria-checked", String(Boolean(r.enabled)));
+    sw.setAttribute("aria-label", `Enable ${r.name || `rule ${r.id}`}`);
+    sw.disabled = !client;
+    sw.addEventListener("click", () => {
+      const updated = rules.map((entry) => (entry.id === r.id ? { ...entry, enabled: !entry.enabled } : entry));
+      publishRules(updated);
+    });
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "secondary small-btn";
+    editBtn.textContent = "Edit";
+    editBtn.disabled = !client;
+    editBtn.addEventListener("click", () => openRuleForm(r));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "secondary small-btn";
+    delBtn.textContent = "Delete";
+    delBtn.disabled = !client;
+    delBtn.addEventListener("click", () => {
+      publishRules(rules.filter((entry) => entry.id !== r.id));
+    });
+
+    controls.append(sw, editBtn, delBtn);
+    item.append(info, controls);
+    list.append(item);
+  }
+}
+
+function renderConditionRows() {
+  const container = $("ru-conditions");
+  $("ru-add-cond").disabled = draftRuleConditions.length >= MAX_RULE_CONDITIONS;
+  container.replaceChildren();
+
+  draftRuleConditions.forEach((cond, index) => {
+    const row = document.createElement("div");
+    row.className = "action-row";
+
+    const sensorSel = document.createElement("select");
+    for (const [val, label] of [["light", "Light (lux)"], ["motion", "Motion (0/1)"]]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = label;
+      if (cond.sensor === val) opt.selected = true;
+      sensorSel.append(opt);
+    }
+    sensorSel.addEventListener("change", () => {
+      cond.sensor = sensorSel.value;
+      if (cond.sensor === "motion" && cond.value > 1) cond.value = 1;
+      renderConditionRows();
+    });
+
+    const roomSel = document.createElement("select");
+    for (const r of [1, 2, 3]) {
+      const opt = document.createElement("option");
+      opt.value = String(r);
+      opt.textContent = `Room ${r}`;
+      if (Number(cond.room) === r) opt.selected = true;
+      roomSel.append(opt);
+    }
+    roomSel.addEventListener("change", () => {
+      cond.room = Number(roomSel.value);
+    });
+
+    const opSel = document.createElement("select");
+    for (const op of COMPARE_OPS) {
+      const opt = document.createElement("option");
+      opt.value = op;
+      opt.textContent = op;
+      if (cond.op === op) opt.selected = true;
+      opSel.append(opt);
+    }
+    opSel.addEventListener("change", () => {
+      cond.op = opSel.value;
+    });
+
+    const valInput = document.createElement("input");
+    valInput.type = "number";
+    valInput.className = "cond-val";
+    valInput.min = "0";
+    valInput.max = cond.sensor === "motion" ? "1" : "32767";
+    valInput.value = String(cond.value);
+    valInput.addEventListener("input", () => {
+      cond.value = Number.parseInt(valInput.value, 10) || 0;
+    });
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "secondary small-btn action-remove";
+    rmBtn.textContent = "×";
+    rmBtn.title = "Remove condition";
+    rmBtn.addEventListener("click", () => {
+      draftRuleConditions.splice(index, 1);
+      renderConditionRows();
+    });
+
+    row.append(sensorSel, roomSel, opSel, valInput, rmBtn);
+    container.append(row);
+  });
+}
+
+function renderRuleActionRows() {
+  renderActionsInto($("ru-actions"), $("ru-add-action"), draftRuleActions);
+}
+
+function openRuleForm(existing = null) {
+  showRuleError("");
+  editingRuleId = existing ? existing.id : null;
+  $("rule-form-title").textContent = existing ? `Edit rule #${existing.id}` : "New rule";
+  $("ru-name").value = existing ? existing.name || "" : "";
+  if (existing && existing.trigger) {
+    const t = existing.trigger;
+    const key = t.event === "MOTION" ? `MOTION:${t.value === 0 ? 0 : 1}` : `${t.event}:`;
+    $("ru-trigger").value = key;
+    $("ru-room").value = String(t.room || 1);
+  } else {
+    $("ru-trigger").value = "MOTION:1";
+    $("ru-room").value = "1";
+  }
+  draftRuleConditions = Array.isArray(existing?.conditions)
+    ? existing.conditions.map((c) => ({ sensor: c.sensor, room: c.room, op: c.op, value: c.value }))
+    : [];
+  if (existing && Array.isArray(existing.actions) && existing.actions.length > 0) {
+    draftRuleActions = existing.actions.map((a) => ({ type: a.type, device: a.device, value: a.value }));
+  } else {
+    const first = availableDeviceOptions()[0];
+    draftRuleActions = [{ type: first.type, device: first.device, value: defaultActionValue(first.type) }];
+  }
+  renderConditionRows();
+  renderRuleActionRows();
+  $("rule-form").hidden = false;
+  $("ru-name").focus();
+}
+
+function closeRuleForm() {
+  $("rule-form").hidden = true;
+  editingRuleId = null;
+  showRuleError("");
+}
+
 function showDashboard(visible) {
   $("login").hidden = visible;
   $("dashboard").hidden = !visible;
   $("rooms").hidden = !visible;
   $("routines").hidden = !visible;
+  $("rules").hidden = !visible;
 }
 
 function connect(url, username, password) {
@@ -662,7 +933,8 @@ function connect(url, username, password) {
     setConn("Connected", "on");
     showDashboard(true);
     renderRoutines();
-    client.subscribe([STATUS_TOPIC, STATE_FILTER, ROUTINES_TOPIC], { qos: 1 }, (err) => {
+    renderRules();
+    client.subscribe([STATUS_TOPIC, STATE_FILTER, SENSOR_FILTER, ROUTINES_TOPIC, RULES_TOPIC], { qos: 1 }, (err) => {
       if (err) console.error("Subscribe failed:", err);
     });
   });
@@ -670,6 +942,8 @@ function connect(url, username, password) {
   client.on("message", (topic, payload) => {
     if (topic === STATUS_TOPIC) onStatusMessage(payload);
     else if (topic === ROUTINES_TOPIC) onRoutinesMessage(payload);
+    else if (topic === RULES_TOPIC) onRulesMessage(payload);
+    else if (SENSOR_TOPIC_RE.test(topic)) onSensorMessage(topic, payload);
     else onStateMessage(topic, payload);
   });
 
@@ -705,12 +979,16 @@ function disconnect() {
   }
   lastStatus = null;
   devices.clear();
+  sensors.clear();
   routines = [];
+  rules = [];
   closeRoutineForm();
+  closeRuleForm();
   $("latency").textContent = "";
   renderStatus();
   renderRooms();
   renderRoutines();
+  renderRules();
   showDashboard(false);
   setConn("Disconnected", "off");
   $("login-form").querySelector("button").disabled = false;
@@ -781,6 +1059,64 @@ function init() {
       ? routines.map((r) => (r.id === existing.id ? entry : r))
       : [...routines, entry];
     if (publishRoutines(nextList)) closeRoutineForm();
+  });
+
+  $("rule-new").addEventListener("click", () => openRuleForm(null));
+  $("rule-cancel").addEventListener("click", closeRuleForm);
+  $("ru-add-cond").addEventListener("click", () => {
+    if (draftRuleConditions.length >= MAX_RULE_CONDITIONS) return;
+    const room = Number($("ru-room").value) || 1;
+    draftRuleConditions.push({ sensor: "light", room, op: "<", value: 50 });
+    renderConditionRows();
+  });
+  $("ru-add-action").addEventListener("click", () => {
+    const options = availableDeviceOptions();
+    if (draftRuleActions.length >= Math.min(MAX_ROUTINE_ACTIONS, options.length)) return;
+    const used = new Set(draftRuleActions.map((a) => `${a.type}:${a.device}`));
+    const next = options.find((o) => !used.has(`${o.type}:${o.device}`));
+    if (!next) return;
+    draftRuleActions.push({ type: next.type, device: next.device, value: defaultActionValue(next.type) });
+    renderRuleActionRows();
+  });
+  $("rule-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    showRuleError("");
+    const name = $("ru-name").value.trim();
+    if (!name) {
+      showRuleError("Enter a rule name.");
+      return;
+    }
+    const keys = new Set(draftRuleActions.map((a) => `${a.type}:${a.device}`));
+    if (keys.size !== draftRuleActions.length) {
+      showRuleError("Each device can appear only once per rule.");
+      return;
+    }
+    const [ev, valStr] = $("ru-trigger").value.split(":");
+    const room = Number($("ru-room").value) || 1;
+    const trigger = { event: ev, room };
+    if (valStr !== "") trigger.value = Number(valStr);
+
+    const existing = editingRuleId !== null ? rules.find((r) => r.id === editingRuleId) : null;
+    const nextId = existing
+      ? existing.id
+      : rules.reduce((maxId, r) => Math.max(maxId, Number(r.id) || 0), 0) + 1;
+    const entry = {
+      id: nextId,
+      name,
+      trigger,
+      conditions: draftRuleConditions.map((c) => ({
+        sensor: c.sensor,
+        room: Number(c.room),
+        op: c.op,
+        value: Number(c.value) || 0,
+      })),
+      actions: draftRuleActions.map((a) => ({ type: a.type, device: a.device, value: a.value })),
+      enabled: existing ? Boolean(existing.enabled) : true,
+    };
+    const nextList = existing
+      ? rules.map((r) => (r.id === existing.id ? entry : r))
+      : [...rules, entry];
+    if (publishRules(nextList)) closeRuleForm();
   });
 
   setInterval(() => {

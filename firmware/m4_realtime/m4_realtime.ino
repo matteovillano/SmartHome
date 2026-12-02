@@ -6,6 +6,7 @@ void setup() {
   lights::begin();
   trafficlight::begin();
   rgblights::begin();
+  lightsensor::begin();
   bool rtcOk = rtcsd2405::begin();
   // TODO (phase 1): begin() of the other sensor and actuator drivers.
   m7link::begin();
@@ -22,6 +23,13 @@ void loop() {
   DateTime now{};
   if (rtcsd2405::pollMinuteChange(now)) {
     m7link::sendEvent(Event{TIME_TICK, now.weekday, now.minuteOfDay(), millis()});
+  }
+
+  for (uint8_t i = 0; i < LIGHT_SENSOR_COUNT; ++i) {
+    Event lightEvent{};
+    if (lightsensor::pollChange(i, lightEvent)) {
+      m7link::sendEvent(lightEvent);
+    }
   }
 
   // TODO (phase 1): poll other sensor drivers and m7link::sendEvent() on change.
