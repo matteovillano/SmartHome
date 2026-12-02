@@ -18,6 +18,9 @@ constexpr size_t PAYLOAD_MAX_LEN = 32;
 // Writes the topic into `out`; false if the device id is unknown.
 bool formatDeviceTopic(char* out, size_t outLen, CommandType type, uint8_t device, const char* suffix);
 
+// Sensor topics: home/room<R>/sensor/<type> (type = "motion" or "light").
+bool formatSensorTopic(char* out, size_t outLen, EventType type, uint8_t room);
+
 // Parses home/room<R>/<kind><N>/set. False if malformed, unknown, or R is not the device's room.
 bool parseSetTopic(const char* topic, CommandType& type, uint8_t& device);
 

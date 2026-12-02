@@ -9,9 +9,13 @@
 
 constexpr uint8_t ROOM_COUNT = 3;
 
-// Sensors: one PIR and one light sensor per room, index = room - 1.
+// Sensors: PIR (placeholder) and analog ambient light sensors (DFRobot Gravity v2.1 DFR0026, 3.3 V).
 constexpr uint8_t PIR_PINS[ROOM_COUNT] = {D7, D8, D9};
-constexpr uint8_t LIGHT_SENSOR_I2C_ADDR[ROOM_COUNT] = {0x23, 0x5C, 0x23};  // TODO: 3rd sensor needs a mux or another bus
+constexpr uint8_t LIGHT_SENSOR_COUNT = 1;
+constexpr uint8_t LIGHT_SENSOR_PINS[LIGHT_SENSOR_COUNT] = {A0};
+constexpr uint8_t LIGHT_SENSOR_ROOMS[LIGHT_SENSOR_COUNT] = {1};
+constexpr int16_t LIGHT_SENSOR_MAX_LUX = 1000;  // 10-bit ADC 0..1023 mapped to 0..1000 lux
+constexpr uint8_t LIGHT_SENSOR_I2C_ADDR[ROOM_COUNT] = {0x23, 0x5C, 0x23};  // reserved if I2C sensors are added later
 
 // Buttons, index = button id - 1.
 constexpr uint8_t BUTTON_COUNT = 4;
@@ -65,7 +69,7 @@ constexpr uint8_t RTC_I2C_ADDR = 0x32;  // SD2405AL RTC on Wire (D11=SDA, D12=SC
 
 // Event filtering on the M4: only changes are reported (NFR5).
 constexpr uint32_t LIGHT_SAMPLE_PERIOD_MS = 500;
-constexpr int16_t LIGHT_CHANGE_THRESHOLD_LUX = 10;
+constexpr int16_t LIGHT_CHANGE_THRESHOLD_LUX = 15;
 constexpr uint32_t BUTTON_DEBOUNCE_MS = 30;
 constexpr uint32_t PIR_CLEAR_AFTER_MS = 30000;
 constexpr uint32_t RTC_POLL_PERIOD_MS = 1000;
@@ -77,6 +81,12 @@ constexpr uint8_t MAX_ROUTINES = 12;
 constexpr uint8_t MAX_ROUTINE_ACTIONS = 16;
 constexpr size_t ROUTINE_NAME_MAX_LEN = 32;
 constexpr size_t ROUTINES_JSON_MAX_LEN = 4096;
+
+constexpr uint8_t MAX_RULES = 12;
+constexpr uint8_t MAX_RULE_CONDITIONS = 4;
+constexpr uint8_t MAX_RULE_ACTIONS = 16;
+constexpr size_t RULE_NAME_MAX_LEN = 32;
+constexpr size_t RULES_JSON_MAX_LEN = 4096;
 
 // Dedicated 64 KB slice in QSPI flash (14 MB..14.064 MB), outside WiFi/OTA/KVStore/User partitions.
 constexpr uint32_t QSPI_STORE_OFFSET = 14UL * 1024UL * 1024UL;

@@ -19,6 +19,12 @@ int16_t trafficLight(uint8_t device);
 // or -1 if the id is unknown.
 int32_t rgbLight(uint8_t device);
 
+// Latest sensor readings per room (1-based), or -1 if `room` is out of range.
+int16_t motion(uint8_t room);
+int16_t lightLux(uint8_t room);
+bool hasMotion(uint8_t room);
+bool hasLightLux(uint8_t room);
+
 // Publishes STATE_CHANGED for every device, e.g. after an MQTT reconnect so the
 // broker's retained states are correct again.
 void publishAll();

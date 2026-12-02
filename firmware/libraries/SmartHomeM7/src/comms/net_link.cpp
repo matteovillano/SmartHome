@@ -40,12 +40,17 @@ volatile bool statusDirty = false;
 volatile bool online = false;
 volatile bool resyncRequested = false;
 
-// Shared buffers for the larger home/system/routines JSON payload.
-rtos::Mutex routinesMutex;
+// Shared buffers for the larger home/system/{routines,rules} JSON payloads.
+rtos::Mutex jsonMutex;
 char pendingInRoutines[ROUTINES_JSON_MAX_LEN] = "";
 bool hasPendingInRoutines = false;
 char pendingOutRoutines[ROUTINES_JSON_MAX_LEN] = "";
 bool hasPendingOutRoutines = false;
+
+char pendingInRules[RULES_JSON_MAX_LEN] = "";
+bool hasPendingInRules = false;
+char pendingOutRules[RULES_JSON_MAX_LEN] = "";
+bool hasPendingOutRules = false;
 
 // Producers: any thread. Consumer: the network thread.
 mbed::CircularBuffer<OutMessage, MQTT_OUT_QUEUE_SIZE> outQueue;
@@ -95,24 +100,25 @@ bool publishStatus() {
   return true;
 }
 
-void onRoutinesMessage(int size) {
-  static char buf[ROUTINES_JSON_MAX_LEN];
+void onLargeJsonMessage(int size, char* dest, size_t destLen, bool& pendingFlag, const char* tooLongMsg) {
+  static char buf[ROUTINES_JSON_MAX_LEN > RULES_JSON_MAX_LEN ? ROUTINES_JSON_MAX_LEN : RULES_JSON_MAX_LEN];
+  size_t limit = destLen < sizeof buf ? destLen : sizeof buf;
   size_t n = 0;
   while (mqtt.available()) {
     int c = mqtt.read();
     if (c < 0) break;
-    if (n < sizeof buf - 1) buf[n++] = static_cast<char>(c);
+    if (n < limit - 1) buf[n++] = static_cast<char>(c);
   }
   buf[n] = '\0';
 
-  if (size >= static_cast<int>(sizeof buf)) {
-    netlink::reportError("routines JSON too long");
+  if (size >= static_cast<int>(limit)) {
+    netlink::reportError(tooLongMsg);
     return;
   }
 
-  rtos::ScopedMutexLock lock(routinesMutex);
-  memcpy(pendingInRoutines, buf, n + 1);
-  hasPendingInRoutines = true;
+  rtos::ScopedMutexLock lock(jsonMutex);
+  memcpy(dest, buf, n + 1);
+  pendingFlag = true;
 }
 
 // Called by mqtt.poll() (network thread) for every incoming message.
@@ -129,7 +135,13 @@ void onMqttMessage(int size) {
   }
 
   if (strcmp(topic, TOPIC_ROUTINES) == 0) {
-    onRoutinesMessage(size);
+    onLargeJsonMessage(size, pendingInRoutines, sizeof pendingInRoutines, hasPendingInRoutines,
+                       "routines JSON too long");
+    return;
+  }
+  if (strcmp(topic, TOPIC_RULES) == 0) {
+    onLargeJsonMessage(size, pendingInRules, sizeof pendingInRules, hasPendingInRules,
+                       "rules JSON too long");
     return;
   }
 
@@ -137,6 +149,7 @@ void onMqttMessage(int size) {
   size_t n = 0;
   while (mqtt.available()) {
     int c = mqtt.read();
+    if (c < 0) break;
     if (n < sizeof payload - 1) payload[n++] = static_cast<char>(c);
   }
   payload[n] = '\0';
@@ -148,6 +161,28 @@ void onMqttMessage(int size) {
   if (setHandler) setHandler(topic, payload);
 }
 
+void flushLargeOut(const char* topic, char* src, bool& flag) {
+  static char out[ROUTINES_JSON_MAX_LEN > RULES_JSON_MAX_LEN ? ROUTINES_JSON_MAX_LEN : RULES_JSON_MAX_LEN];
+  bool shouldSend = false;
+  {
+    rtos::ScopedMutexLock lock(jsonMutex);
+    if (flag) {
+      strncpy(out, src, sizeof out - 1);
+      out[sizeof out - 1] = '\0';
+      flag = false;
+      shouldSend = true;
+    }
+  }
+  if (shouldSend) {
+    unsigned long len = static_cast<unsigned long>(strlen(out));
+    // Pass explicit length so ArduinoMqttClient streams payloads larger than 256 bytes.
+    if (mqtt.beginMessage(topic, len, /*retain=*/true, /*qos=*/1)) {
+      mqtt.print(out);
+      mqtt.endMessage();
+    }
+  }
+}
+
 void drainOutQueue() {
   OutMessage message;
   while (outQueue.pop(message)) {
@@ -155,26 +190,8 @@ void drainOutQueue() {
     mqtt.print(message.payload);
     if (!mqtt.endMessage()) return;
   }
-
-  static char routinesOut[ROUTINES_JSON_MAX_LEN];
-  bool sendRoutines = false;
-  {
-    rtos::ScopedMutexLock lock(routinesMutex);
-    if (hasPendingOutRoutines) {
-      strncpy(routinesOut, pendingOutRoutines, sizeof routinesOut - 1);
-      routinesOut[sizeof routinesOut - 1] = '\0';
-      hasPendingOutRoutines = false;
-      sendRoutines = true;
-    }
-  }
-  if (sendRoutines) {
-    unsigned long len = static_cast<unsigned long>(strlen(routinesOut));
-    // Pass explicit length so ArduinoMqttClient streams payloads larger than 256 bytes.
-    if (mqtt.beginMessage(TOPIC_ROUTINES, len, /*retain=*/true, /*qos=*/1)) {
-      mqtt.print(routinesOut);
-      mqtt.endMessage();
-    }
-  }
+  flushLargeOut(TOPIC_ROUTINES, pendingOutRoutines, hasPendingOutRoutines);
+  flushLargeOut(TOPIC_RULES, pendingOutRules, hasPendingOutRules);
 }
 
 bool ensureWifi() {
@@ -229,6 +246,9 @@ bool ensureMqtt() {
   }
   if (!mqtt.subscribe(TOPIC_ROUTINES, /*qos=*/1)) {
     netlink::reportError("MQTT subscribe routines failed");
+  }
+  if (!mqtt.subscribe(TOPIC_RULES, /*qos=*/1)) {
+    netlink::reportError("MQTT subscribe rules failed");
   }
   wasConnected = true;
   online = true;
@@ -306,9 +326,19 @@ bool publishRoutines(const char* json) {
   if (!online || json == nullptr) return false;
   size_t len = strlen(json);
   if (len == 0 || len >= ROUTINES_JSON_MAX_LEN) return false;
-  rtos::ScopedMutexLock lock(routinesMutex);
+  rtos::ScopedMutexLock lock(jsonMutex);
   memcpy(pendingOutRoutines, json, len + 1);
   hasPendingOutRoutines = true;
+  return true;
+}
+
+bool publishRules(const char* json) {
+  if (!online || json == nullptr) return false;
+  size_t len = strlen(json);
+  if (len == 0 || len >= RULES_JSON_MAX_LEN) return false;
+  rtos::ScopedMutexLock lock(jsonMutex);
+  memcpy(pendingOutRules, json, len + 1);
+  hasPendingOutRules = true;
   return true;
 }
 
@@ -316,11 +346,21 @@ void setSetHandler(SetHandler handler) { setHandler = handler; }
 
 bool takePendingRoutines(char* out, size_t outLen) {
   if (out == nullptr || outLen < 2) return false;
-  rtos::ScopedMutexLock lock(routinesMutex);
+  rtos::ScopedMutexLock lock(jsonMutex);
   if (!hasPendingInRoutines) return false;
   strncpy(out, pendingInRoutines, outLen - 1);
   out[outLen - 1] = '\0';
   hasPendingInRoutines = false;
+  return true;
+}
+
+bool takePendingRules(char* out, size_t outLen) {
+  if (out == nullptr || outLen < 2) return false;
+  rtos::ScopedMutexLock lock(jsonMutex);
+  if (!hasPendingInRules) return false;
+  strncpy(out, pendingInRules, outLen - 1);
+  out[outLen - 1] = '\0';
+  hasPendingInRules = false;
   return true;
 }
 

@@ -35,17 +35,18 @@ bool isOnline();
 // Returns false (message dropped) while offline or when the queue is full.
 bool publish(const char* topic, const char* payload, bool retain);
 
-// Thread-safe, non-blocking: queues the routines JSON payload for retained publish on home/system/routines.
+// Thread-safe, non-blocking: queues retained JSON payloads for home/system/{routines,rules}.
 bool publishRoutines(const char* json);
+bool publishRules(const char* json);
 
 // Called in the NETWORK THREAD for each message on home/+/+/set. The handler must
 // only hand data over to thread-safe code (e.g. bus::publish). Set before begin().
 using SetHandler = void (*)(const char* topic, const char* payload);
 void setSetHandler(SetHandler handler);
 
-// Thread-safe. Copies the latest home/system/routines payload received from MQTT into `out`.
-// Returns false when no new routines payload is waiting.
+// Thread-safe. Copies the latest home/system/{routines,rules} payload received from MQTT into `out`.
 bool takePendingRoutines(char* out, size_t outLen);
+bool takePendingRules(char* out, size_t outLen);
 
 // True once after every successful (re)connect; then false until the next one.
 bool takeResyncRequest();
