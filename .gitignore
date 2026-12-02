@@ -11,4 +11,5 @@ build/
 
 # Broker: password hashes and persistence data
 broker/passwd
+broker/passwd.*
 broker/data/
